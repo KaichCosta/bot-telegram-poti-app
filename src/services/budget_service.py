@@ -17,6 +17,7 @@ from src.db import get_db_connection
 from src.exceptions import (
     CategoryAlreadyExistsError,
     CategoryNotFoundError,
+    NoTransactionsToUndoError,
 )
 from src.utils.money import slugify, to_decimal, validate_month_ref
 
@@ -656,6 +657,89 @@ class BudgetService:
                 "warning_80": total_spent >= (spending_limit * Decimal("0.80")),
                 "warning_100": total_spent >= spending_limit,
                 "categories": categories_summary,
+            }
+
+        if conn is not None:
+            return _execute(conn)
+        with get_db_connection(self.db_config) as managed_conn:
+            return _execute(managed_conn)
+
+    def undo_last_expense(
+        self,
+        month_ref: Optional[str] = None,
+        conn: Optional[pymysql.Connection] = None,
+    ) -> Dict[str, Any]:
+        """Remove o último lançamento registrado no mês e retorna o resumo atualizado."""
+        valid_month = validate_month_ref(month_ref)
+
+        def _execute(connection: pymysql.Connection) -> Dict[str, Any]:
+            plan = self.get_or_create_month_plan(valid_month, conn=connection)
+
+            with connection.cursor(DictCursor) as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        t.id,
+                        t.amount,
+                        t.description,
+                        t.created_at,
+                        c.id AS category_id,
+                        c.slug AS category_slug,
+                        c.name AS category_name
+                    FROM transactions t
+                    INNER JOIN categories c ON c.id = t.category_id
+                    WHERE t.month_ref = %s
+                    ORDER BY t.id DESC
+                    LIMIT 1
+                    FOR UPDATE
+                    """,
+                    (valid_month,),
+                )
+                last_tx = cursor.fetchone()
+                if not last_tx:
+                    raise NoTransactionsToUndoError(valid_month)
+
+                cursor.execute(
+                    "DELETE FROM transactions WHERE id = %s",
+                    (last_tx["id"],),
+                )
+
+                cursor.execute(
+                    """
+                    SELECT COALESCE(SUM(amount), 0.00) AS total_month_spent
+                    FROM transactions
+                    WHERE month_ref = %s
+                    """,
+                    (valid_month,),
+                )
+                total_row = cursor.fetchone()
+                total_spent = (
+                    Decimal(str(total_row["total_month_spent"]))
+                    if total_row
+                    else Decimal("0.00")
+                )
+
+            salary = plan["salary"]
+            spending_limit = plan["spending_limit"]
+
+            return {
+                "undone_transaction": {
+                    "id": last_tx["id"],
+                    "amount": Decimal(str(last_tx["amount"])),
+                    "description": last_tx["description"],
+                    "category_id": last_tx["category_id"],
+                    "category_slug": last_tx["category_slug"],
+                    "category_name": last_tx["category_name"],
+                    "month_ref": valid_month,
+                },
+                "monthly_plan": {
+                    "month_ref": valid_month,
+                    "salary": salary,
+                    "spending_limit": spending_limit,
+                    "total_spent": total_spent,
+                    "remaining_limit": spending_limit - total_spent,
+                    "remaining_salary": salary - total_spent,
+                },
             }
 
         if conn is not None:

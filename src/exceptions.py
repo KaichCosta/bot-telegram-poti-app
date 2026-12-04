@@ -62,3 +62,14 @@ class DatabaseConfigurationError(ExpenseControlError):
             message=f"Falha na conexão com o banco de dados MySQL: {detail}",
             code="DATABASE_CONFIG_ERROR",
         )
+
+
+class NoTransactionsToUndoError(ExpenseControlError):
+    """Lançada quando não há lançamentos no mês para desfazer."""
+
+    def __init__(self, month_ref: str) -> None:
+        super().__init__(
+            message=f"Não há nenhum lançamento registrado em '{month_ref}' para desfazer.",
+            code="NO_TRANSACTIONS_TO_UNDO",
+        )
+        self.month_ref = month_ref
