@@ -73,3 +73,14 @@ class NoTransactionsToUndoError(ExpenseControlError):
             code="NO_TRANSACTIONS_TO_UNDO",
         )
         self.month_ref = month_ref
+
+
+class TransactionNotFoundError(ExpenseControlError):
+    """Lançada quando um lançamento específico por ID não é encontrado."""
+
+    def __init__(self, transaction_id: int) -> None:
+        super().__init__(
+            message=f"Lançamento #{transaction_id} não encontrado.",
+            code="TRANSACTION_NOT_FOUND",
+        )
+        self.transaction_id = transaction_id

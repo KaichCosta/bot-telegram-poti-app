@@ -59,8 +59,11 @@ def format_help_message() -> str:
             "📌 <b>Lançamentos e Resumo:</b>",
             "• /gasto <code>&lt;topico&gt; &lt;valor&gt; [obs]</code> — Ex: <code>/gasto gasolina 50 posto shell</code>",
             "• /resumo <code>[YYYY-MM]</code> — Ex: <code>/resumo</code> ou <code>/resumo 2026-11</code>",
+            "• /extrato <code>[topico]</code> — Lista os últimos 15 lançamentos do mês",
+            "• /comparar <code>&lt;mes1&gt; &lt;mes2&gt;</code> — Ex: <code>/comparar 2026-11 2026-12</code>",
             "• /topicos — Lista tópicos ativos, planejado, gasto e saldo",
             "• /desfazer — Estorna o último lançamento do mês atual",
+            "• /apagar <code>&lt;id&gt;</code> — Apaga um lançamento específico pelo ID",
             "",
             "⚙️ <b>Planejamento e Tópicos:</b>",
             "• /editar — Abre menu interativo com botões",
@@ -267,3 +270,95 @@ def format_category_action(title: str, detail: str, summary: Dict[str, Any]) -> 
 def format_error(message: str) -> str:
     """Formata mensagens de erro de domínio ou uso inválido."""
     return f"❌ <b>Erro:</b> {_esc(message)}"
+
+
+def format_transactions_list(data: Dict[str, Any]) -> str:
+    """Formata o extrato com os últimos lançamentos do mês."""
+    month_ref = data["month_ref"]
+    cat_filter = data.get("category_filter")
+    transactions = data.get("transactions", [])
+
+    header = f"📄 <b>Extrato de {_esc(month_ref)}</b>"
+    if cat_filter:
+        header += f" — <i>{_esc(cat_filter['name'])}</i>"
+
+    lines: List[str] = [header, ""]
+    if not transactions:
+        lines.append("<i>Nenhum lançamento encontrado neste período.</i>")
+        return "\n".join(lines)
+
+    for tx in transactions:
+        dt = tx.get("created_at")
+        date_str = dt.strftime("%d/%m %H:%M") if hasattr(dt, "strftime") else "--/--"
+        desc_part = f" — {_esc(tx['description'])}" if tx.get("description") else ""
+        lines.append(
+            f"• <code>#{tx['id']}</code> | {date_str} | <b>{_esc(tx['category_name'])}</b>: "
+            f"{_esc(format_brl(tx['amount']))}{desc_part}"
+        )
+
+    lines.extend(["", "<i>Use /apagar &lt;id&gt; para excluir um lançamento específico.</i>"])
+    return "\n".join(lines)
+
+
+def format_delete_expense(result: Dict[str, Any]) -> str:
+    """Formata a confirmação de exclusão de lançamento por ID."""
+    tx = result["deleted_transaction"]
+    plan = result["monthly_plan"]
+
+    lines: List[str] = [
+        f"🗑️ <b>Lançamento #{tx['id']} apagado!</b>",
+        f"📂 <b>Tópico:</b> {_esc(tx['category_name'])}",
+        f"🧾 <b>Valor removido:</b> {_esc(format_brl(tx['amount']))}",
+    ]
+    if tx.get("description"):
+        lines.append(f"📝 <b>Obs:</b> {_esc(tx['description'])}")
+
+    lines.extend(
+        [
+            "",
+            *_format_plan_overview_lines(
+                salary=plan["salary"],
+                spending_limit=plan["spending_limit"],
+                total_spent=plan["total_spent"],
+                remaining_limit=plan["remaining_limit"],
+                remaining_salary=plan["remaining_salary"],
+            ),
+        ]
+    )
+    return "\n".join(lines)
+
+
+def format_months_comparison(comparison: Dict[str, Any]) -> str:
+    """Formata o comparativo planejado vs. gasto real entre dois meses."""
+    m1 = comparison["month_1"]
+    m2 = comparison["month_2"]
+    diff_total = comparison["diff_total_spent"]
+    diff_sign = "+" if diff_total > Decimal("0.00") else ""
+
+    lines: List[str] = [
+        f"📊 <b>Comparativo: {_esc(m1['month_ref'])} vs {_esc(m2['month_ref'])}</b>",
+        "",
+        f"• <b>{_esc(m1['month_ref'])}:</b> Gasto {_esc(format_brl(m1['total_spent']))} "
+        f"(Limite {_esc(format_brl(m1['spending_limit']))} | Salário {_esc(format_brl(m1['salary']))})",
+        f"• <b>{_esc(m2['month_ref'])}:</b> Gasto {_esc(format_brl(m2['total_spent']))} "
+        f"(Limite {_esc(format_brl(m2['spending_limit']))} | Salário {_esc(format_brl(m2['salary']))})",
+        f"• <b>Variação total:</b> {diff_sign}{_esc(format_brl(diff_total))}",
+        "",
+        "📂 <b>Por tópico (Planejado / Real):</b>",
+    ]
+
+    categories = comparison.get("categories", [])
+    if not categories:
+        lines.append("<i>Nenhum tópico encontrado para comparação.</i>")
+    else:
+        for cat in categories:
+            d = cat["diff_spent"]
+            sign = "+" if d > Decimal("0.00") else ""
+            lines.append(
+                f"• <b>{_esc(cat['name'])}</b>\n"
+                f"  {_esc(m1['month_ref'])}: {_esc(format_brl(cat['spent_1']))} / {_esc(format_brl(cat['planned_1']))}\n"
+                f"  {_esc(m2['month_ref'])}: {_esc(format_brl(cat['spent_2']))} / {_esc(format_brl(cat['planned_2']))} "
+                f"({sign}{_esc(format_brl(d))})"
+            )
+
+    return "\n".join(lines)

@@ -21,12 +21,15 @@ from telegram.ext import (
 from src.bot.formatters import (
     format_categories_list,
     format_category_action,
+    format_delete_expense,
     format_error,
     format_expense_added,
     format_help_message,
     format_limit_updated,
     format_monthly_summary,
+    format_months_comparison,
     format_salary_updated,
+    format_transactions_list,
     format_undo_expense,
 )
 from src.bot.security import authorized_only
@@ -397,6 +400,69 @@ async def cmd_desfazer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await _reply_html(update, format_error("Erro interno ao desfazer o último lançamento."))
 
 
+@authorized_only
+async def cmd_extrato(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handler de /extrato [topico] — lista os últimos 15 lançamentos do mês atual."""
+    category_slug = " ".join(context.args).strip() if context.args else None
+    try:
+        data = await asyncio.to_thread(budget_service.get_recent_transactions, category_slug, None, 15)
+        await _reply_html(update, format_transactions_list(data))
+    except (ExpenseControlError, ValueError) as exc:
+        msg = exc.message if isinstance(exc, ExpenseControlError) else str(exc)
+        await _reply_html(update, format_error(msg))
+    except Exception:
+        logger.exception("Erro inesperado ao consultar extrato")
+        await _reply_html(update, format_error("Erro interno ao consultar o extrato."))
+
+
+@authorized_only
+async def cmd_apagar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handler de /apagar <id_lancamento> — exclui um lançamento específico por ID."""
+    args = context.args or []
+    if len(args) != 1:
+        await _reply_html(update, format_error("Uso: /apagar <id_lancamento>. Ex: /apagar 42"))
+        return
+
+    raw_id = args[0].lstrip("#").strip()
+    try:
+        tx_id = int(raw_id)
+        if tx_id <= 0:
+            raise ValueError
+    except ValueError:
+        await _reply_html(update, format_error("ID inválido. Informe um número inteiro positivo. Ex: /apagar 42"))
+        return
+
+    try:
+        result = await asyncio.to_thread(budget_service.delete_expense, tx_id)
+        await _reply_html(update, format_delete_expense(result))
+    except ExpenseControlError as exc:
+        await _reply_html(update, format_error(exc.message))
+    except Exception:
+        logger.exception("Erro inesperado ao apagar lançamento")
+        await _reply_html(update, format_error("Erro interno ao apagar o lançamento."))
+
+
+@authorized_only
+async def cmd_comparar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handler de /comparar <mes1> <mes2> — compara planejado vs. gasto real entre dois meses."""
+    args = context.args or []
+    if len(args) != 2:
+        await _reply_html(
+            update,
+            format_error("Uso: /comparar <mes1> <mes2>. Ex: /comparar 2026-11 2026-12"),
+        )
+        return
+
+    try:
+        comparison = await asyncio.to_thread(budget_service.compare_months, args[0], args[1])
+        await _reply_html(update, format_months_comparison(comparison))
+    except ExpenseControlError as exc:
+        await _reply_html(update, format_error(exc.message))
+    except Exception:
+        logger.exception("Erro inesperado ao comparar meses")
+        await _reply_html(update, format_error("Erro interno ao comparar os meses."))
+
+
 # -----------------------------------------------------------------------------
 # Fluxo Interativo /editar (InlineKeyboardMarkup + ConversationHandler)
 # -----------------------------------------------------------------------------
@@ -723,6 +789,9 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("topico_renomear", cmd_topico_renomear))
     application.add_handler(CommandHandler("topico_desativar", cmd_topico_desativar))
     application.add_handler(CommandHandler("desfazer", cmd_desfazer))
+    application.add_handler(CommandHandler("extrato", cmd_extrato))
+    application.add_handler(CommandHandler("apagar", cmd_apagar))
+    application.add_handler(CommandHandler("comparar", cmd_comparar))
 
     # Atalho por texto livre (sem barra)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_free_text_expense))

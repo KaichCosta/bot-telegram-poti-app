@@ -1,49 +1,10 @@
-# Sistema de Controle de Gastos Mensais (Python + MySQL)
+# Controle de Gastos Mensais — Bot Telegram (Python + MySQL)
 
-Fundação com arquitetura limpa, tipos estritos e regras de domínio desacopladas de qualquer interface de chat (Telegram, WhatsApp ou CLI).
-
----
-
-## 🏗️ Estrutura do Projeto
-
-```text
-bot-telegram-poti-app/
-├── sql/
-│   ├── schema.sql            # Definição DDL de tabelas, índices e constraints (InnoDB, utf8mb4)
-│   └── seed.sql              # Dados iniciais de tópicos e configurações padrão
-├── src/
-│   ├── config.py             # Carregamento seguro de variáveis de ambiente com python-dotenv
-│   ├── db.py                 # Conexão PyMySQL, gerenciamento de transações e DictCursor
-│   ├── exceptions.py         # Exceções de domínio (CategoryNotFoundError, InvalidAmountError, etc.)
-│   ├── services/
-│   │   └── budget_service.py # Todas as regras de negócio de orçamento e transações
-│   └── utils/
-│       └── money.py          # Conversão segura para Decimal(10,2), BRL e slugs sem acentos
-├── scripts/
-│   └── smoke_test.py         # Script CLI para testar todas as operações no banco e validações
-├── tests/
-│   └── test_budget_service.py # Testes unitários com unittest e mocks
-├── .env.example              # Modelo de variáveis de ambiente
-├── requirements.txt          # Dependências do projeto
-└── README.md                 # Documentação técnica da fundação
-```
+Bot pessoal assíncrono em `python-telegram-bot` (v21+) conectado a uma camada de domínio desacoplada (`BudgetService`) e persistência MySQL (`DECIMAL(10,2)`).
 
 ---
 
-## 📊 Modelagem do Banco de Dados (MySQL)
-
-Todos os campos monetários utilizam o tipo `DECIMAL(10, 2)` para evitar quaisquer imprecisões de ponto flutuante binário.
-
-1. **`app_settings`**: Armazena parâmetros globais padrão (`default_salary = 1800.00`, `default_spending_limit`).
-2. **`categories`**: Tópicos de despesas com suporte a *soft delete* (`is_active = 0`), preservando integridade referencial com lançamentos anteriores.
-3. **`monthly_plans`**: Planejamento financeiro mensal isolado por `month_ref` (`CHAR(7)`, ex: `'2026-11'`). Permite alterar o salário ou teto de um mês sem afetar meses passados.
-4. **`transactions`**: Registro individual de cada despesa vinculada a uma categoria (`category_id`) e a um mês de referência (`month_ref`).
-
----
-
-## 🚀 Como Configurar e Executar
-
-### 1. Criar e Ativar Ambiente Virtual
+## 1. Pré-requisitos e Ambiente Virtual
 
 ```powershell
 python -m venv .venv
@@ -51,15 +12,45 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 2. Configurar Variáveis de Ambiente
+---
 
-Copie o `.env.example` para `.env` e configure suas credenciais do MySQL:
+## 2. Criar o Banco de Dados no MySQL
 
-```bash
-cp .env.example .env
+1. Certifique-se de que o servidor MySQL 8.0+ está em execução.
+2. Execute os scripts SQL na ordem abaixo (via MySQL Workbench, MySQL Shell ou CLI):
+
+```sql
+SOURCE sql/schema.sql;
+SOURCE sql/seed.sql;
 ```
 
-Exemplo de configuração:
+> Alternativamente, após configurar o `.env`, você pode inicializar tabelas e seeds automaticamente com:
+> ```powershell
+> python scripts/smoke_test.py --init-db
+> ```
+
+---
+
+## 3. Configurar o `.env` (BotFather + `chat_id`)
+
+Copie o arquivo de exemplo:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+### Como obter o Token (`TELEGRAM_BOT_TOKEN`)
+1. Abra o Telegram e converse com **@BotFather**.
+2. Envie `/newbot`, escolha um nome e um username terminado em `bot`.
+3. Copie o token gerado e cole em `TELEGRAM_BOT_TOKEN` no `.env`.
+
+### Como descobrir seu `chat_id` (`ALLOWED_CHAT_IDS`)
+1. No Telegram, envie `/start` para o **@userinfobot** (ou **@RawDataBot**) e copie o número do seu `Id`.
+2. Ou envie uma mensagem para o seu próprio bot e acesse no navegador:
+   `https://api.telegram.org/bot<SEU_TOKEN>/getUpdates`
+   Procure por `"chat":{"id":123456789,...}`.
+3. Adicione o(s) ID(s) separados por vírgula em `ALLOWED_CHAT_IDS` no `.env`:
+
 ```env
 DB_HOST=localhost
 DB_PORT=3306
@@ -67,57 +58,48 @@ DB_USER=root
 DB_PASSWORD=sua_senha_mysql
 DB_NAME=expense_control
 DB_CHARSET=utf8mb4
+
+APP_ENV=development
+APP_TIMEZONE=America/Sao_Paulo
+
+TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
+ALLOWED_CHAT_IDS=123456789
 ```
 
-### 3. Inicializar o Banco e Executar o Smoke Test
+> Apenas os `chat_id` listados em `ALLOWED_CHAT_IDS` recebem resposta; qualquer outro usuário é ignorado silenciosamente com registro em log.
 
-Você pode aplicar o `schema.sql` e o `seed.sql` diretamente no MySQL ou executar via script CLI:
+---
+
+## 4. Rodar os Testes Automatizados
 
 ```powershell
-# Aplica schema/seed e roda o ciclo completo de testes no banco
-python scripts/smoke_test.py --init-db
-
-# Ou rode em modo offline (valida tipos, slugs e formatações sem conectar ao banco)
-python scripts/smoke_test.py --skip-db
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### 4. Executar os Testes Unitários
+Para validar o fluxo completo contra o MySQL real:
 
 ```powershell
-python -m unittest discover tests
+.\.venv\Scripts\python.exe scripts/smoke_test.py
 ```
 
 ---
 
-## 💼 Exemplos de Uso do `BudgetService`
+## 5. Executar o Bot
 
-```python
-from decimal import Decimal
-from src.services.budget_service import BudgetService
-
-service = BudgetService()
-
-# 1. Obter ou criar plano do mês (ex: 2026-11)
-plan = service.get_or_create_month_plan("2026-11")
-
-# 2. Registrar um gasto
-resultado = service.add_expense(
-    category_slug="faculdade",
-    amount="284,71",
-    description="Mensalidade Nov",
-    month_ref="2026-11"
-)
-
-# Retorno estruturado pronto para formatar no Telegram:
-# - resultado['amount'] -> Decimal('284.71')
-# - resultado['category']['total_spent'] -> Decimal('284.71')
-# - resultado['monthly_plan']['remaining_salary'] -> Saldo restante do salário
-# - resultado['warning_80'] -> True se atingiu >= 80% do teto
-# - resultado['warning_100'] -> True se atingiu >= 100% do teto
-
-# 3. Adicionar/editar novo tópico (ex: Prestação Carro)
-service.upsert_category("Prestação Carro", planned_amount="600.00", monthly_limit="600.00")
-
-# 4. Obter resumo consolidado do mês
-resumo = service.get_monthly_summary("2026-11")
+```powershell
+.\.venv\Scripts\python.exe -m src.main
 ```
+
+### Principais Comandos no Telegram
+
+- **Atalho por texto livre:** `gasolina 45,50` ou `merenda 18 lanche`
+- `/gasto <topico> <valor> [observacao]` — Registra um gasto
+- `/resumo [YYYY-MM]` — Resumo do mês atual ou informado
+- `/topicos` — Lista tópicos ativos, planejado, gasto e saldo
+- `/extrato [topico]` — Lista os últimos 15 lançamentos do mês atual (com ID)
+- `/apagar <id>` — Exclui um lançamento específico pelo ID
+- `/desfazer` — Estorna o último lançamento do mês atual
+- `/comparar <mes1> <mes2>` — Compara planejado vs. gasto real entre dois meses
+- `/salario <valor>` e `/limite <valor>` — Ajusta salário e limite mensal
+- `/topico_novo`, `/topico_editar`, `/topico_renomear`, `/topico_desativar` — Gerencia tópicos
+- `/editar` — Menu interativo com botões inline

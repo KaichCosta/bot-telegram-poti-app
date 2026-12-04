@@ -18,6 +18,7 @@ from src.exceptions import (
     CategoryAlreadyExistsError,
     CategoryNotFoundError,
     NoTransactionsToUndoError,
+    TransactionNotFoundError,
 )
 from src.utils.money import slugify, to_decimal, validate_month_ref
 
@@ -740,6 +741,241 @@ class BudgetService:
                     "remaining_limit": spending_limit - total_spent,
                     "remaining_salary": salary - total_spent,
                 },
+            }
+
+        if conn is not None:
+            return _execute(conn)
+        with get_db_connection(self.db_config) as managed_conn:
+            return _execute(managed_conn)
+
+    def get_recent_transactions(
+        self,
+        category_slug: Optional[str] = None,
+        month_ref: Optional[str] = None,
+        limit: int = 15,
+        conn: Optional[pymysql.Connection] = None,
+    ) -> Dict[str, Any]:
+        """Lista os últimos lançamentos do mês (opcionalmente filtrados por tópico)."""
+        valid_month = validate_month_ref(month_ref)
+        target_slug = slugify(category_slug) if category_slug and category_slug.strip() else None
+
+        def _execute(connection: pymysql.Connection) -> Dict[str, Any]:
+            self.get_or_create_month_plan(valid_month, conn=connection)
+
+            with connection.cursor(DictCursor) as cursor:
+                cat_filter = None
+                if target_slug is not None:
+                    cursor.execute(
+                        "SELECT id, slug, name FROM categories WHERE slug = %s",
+                        (target_slug,),
+                    )
+                    cat_row = cursor.fetchone()
+                    if not cat_row:
+                        raise CategoryNotFoundError(target_slug)
+                    cat_filter = {
+                        "id": cat_row["id"],
+                        "slug": cat_row["slug"],
+                        "name": cat_row["name"],
+                    }
+                    cursor.execute(
+                        """
+                        SELECT
+                            t.id,
+                            t.amount,
+                            t.description,
+                            t.created_at,
+                            c.id AS category_id,
+                            c.slug AS category_slug,
+                            c.name AS category_name
+                        FROM transactions t
+                        INNER JOIN categories c ON c.id = t.category_id
+                        WHERE t.month_ref = %s AND t.category_id = %s
+                        ORDER BY t.created_at DESC, t.id DESC
+                        LIMIT %s
+                        """,
+                        (valid_month, cat_row["id"], limit),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        SELECT
+                            t.id,
+                            t.amount,
+                            t.description,
+                            t.created_at,
+                            c.id AS category_id,
+                            c.slug AS category_slug,
+                            c.name AS category_name
+                        FROM transactions t
+                        INNER JOIN categories c ON c.id = t.category_id
+                        WHERE t.month_ref = %s
+                        ORDER BY t.created_at DESC, t.id DESC
+                        LIMIT %s
+                        """,
+                        (valid_month, limit),
+                    )
+                rows = cursor.fetchall()
+
+            transactions = [
+                {
+                    "id": row["id"],
+                    "amount": Decimal(str(row["amount"])),
+                    "description": row["description"],
+                    "created_at": row["created_at"],
+                    "category_id": row["category_id"],
+                    "category_slug": row["category_slug"],
+                    "category_name": row["category_name"],
+                }
+                for row in rows
+            ]
+
+            return {
+                "month_ref": valid_month,
+                "category_filter": cat_filter,
+                "transactions": transactions,
+            }
+
+        if conn is not None:
+            return _execute(conn)
+        with get_db_connection(self.db_config) as managed_conn:
+            return _execute(managed_conn)
+
+    def delete_expense(
+        self,
+        transaction_id: int,
+        conn: Optional[pymysql.Connection] = None,
+    ) -> Dict[str, Any]:
+        """Exclui um lançamento específico pelo ID e retorna o saldo atualizado do mês."""
+
+        def _execute(connection: pymysql.Connection) -> Dict[str, Any]:
+            with connection.cursor(DictCursor) as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        t.id,
+                        t.month_ref,
+                        t.amount,
+                        t.description,
+                        c.id AS category_id,
+                        c.slug AS category_slug,
+                        c.name AS category_name
+                    FROM transactions t
+                    INNER JOIN categories c ON c.id = t.category_id
+                    WHERE t.id = %s
+                    FOR UPDATE
+                    """,
+                    (transaction_id,),
+                )
+                tx = cursor.fetchone()
+                if not tx:
+                    raise TransactionNotFoundError(transaction_id)
+
+                tx_month = tx["month_ref"]
+                cursor.execute("DELETE FROM transactions WHERE id = %s", (transaction_id,))
+
+                cursor.execute(
+                    """
+                    SELECT COALESCE(SUM(amount), 0.00) AS total_month_spent
+                    FROM transactions
+                    WHERE month_ref = %s
+                    """,
+                    (tx_month,),
+                )
+                total_row = cursor.fetchone()
+                total_spent = (
+                    Decimal(str(total_row["total_month_spent"]))
+                    if total_row
+                    else Decimal("0.00")
+                )
+
+            plan = self.get_or_create_month_plan(tx_month, conn=connection)
+            salary = plan["salary"]
+            spending_limit = plan["spending_limit"]
+
+            return {
+                "deleted_transaction": {
+                    "id": tx["id"],
+                    "amount": Decimal(str(tx["amount"])),
+                    "description": tx["description"],
+                    "category_id": tx["category_id"],
+                    "category_slug": tx["category_slug"],
+                    "category_name": tx["category_name"],
+                    "month_ref": tx_month,
+                },
+                "monthly_plan": {
+                    "month_ref": tx_month,
+                    "salary": salary,
+                    "spending_limit": spending_limit,
+                    "total_spent": total_spent,
+                    "remaining_limit": spending_limit - total_spent,
+                    "remaining_salary": salary - total_spent,
+                },
+            }
+
+        if conn is not None:
+            return _execute(conn)
+        with get_db_connection(self.db_config) as managed_conn:
+            return _execute(managed_conn)
+
+    def compare_months(
+        self,
+        month_ref_1: str,
+        month_ref_2: str,
+        conn: Optional[pymysql.Connection] = None,
+    ) -> Dict[str, Any]:
+        """Compara planejado vs. gasto real por tópico entre dois meses."""
+        valid_m1 = validate_month_ref(month_ref_1)
+        valid_m2 = validate_month_ref(month_ref_2)
+
+        def _execute(connection: pymysql.Connection) -> Dict[str, Any]:
+            s1 = self.get_monthly_summary(valid_m1, conn=connection)
+            s2 = self.get_monthly_summary(valid_m2, conn=connection)
+
+            cats_1 = {c["slug"]: c for c in s1["categories"]}
+            cats_2 = {c["slug"]: c for c in s2["categories"]}
+            all_slugs = sorted(set(cats_1.keys()) | set(cats_2.keys()))
+
+            categories_diff: List[Dict[str, Any]] = []
+            for slug in all_slugs:
+                c1 = cats_1.get(slug)
+                c2 = cats_2.get(slug)
+                name = (c2 or c1)["name"]  # type: ignore[index]
+                planned_1 = c1["effective_limit"] if c1 else Decimal("0.00")
+                spent_1 = c1["total_spent"] if c1 else Decimal("0.00")
+                planned_2 = c2["effective_limit"] if c2 else Decimal("0.00")
+                spent_2 = c2["total_spent"] if c2 else Decimal("0.00")
+
+                categories_diff.append(
+                    {
+                        "slug": slug,
+                        "name": name,
+                        "planned_1": planned_1,
+                        "spent_1": spent_1,
+                        "planned_2": planned_2,
+                        "spent_2": spent_2,
+                        "diff_spent": spent_2 - spent_1,
+                    }
+                )
+
+            return {
+                "month_1": {
+                    "month_ref": s1["month_ref"],
+                    "salary": s1["salary"],
+                    "spending_limit": s1["spending_limit"],
+                    "total_spent": s1["total_spent"],
+                    "remaining_limit": s1["remaining_limit"],
+                    "remaining_salary": s1["remaining_salary"],
+                },
+                "month_2": {
+                    "month_ref": s2["month_ref"],
+                    "salary": s2["salary"],
+                    "spending_limit": s2["spending_limit"],
+                    "total_spent": s2["total_spent"],
+                    "remaining_limit": s2["remaining_limit"],
+                    "remaining_salary": s2["remaining_salary"],
+                },
+                "diff_total_spent": s2["total_spent"] - s1["total_spent"],
+                "categories": categories_diff,
             }
 
         if conn is not None:
